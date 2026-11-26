@@ -77,9 +77,12 @@ NUXT_PUBLIC_YANDEX_METRIKA_ID=your_metrika_counter_id
 
 ## VK API Integration
 
-- Uses VK Open API SDK loaded from `https://vk.ru/js/api/openapi.js` (must be vk.ru, not vk.com: the SDK derives login/api hosts from its own domain, and VK ID / passwordless sessions are only visible on `login.vk.ru`)
+- No VK Open API SDK (`openapi.js`): it detected the session through third-party cookies on `login.vk.ru`, which Firefox and Safari block, so login failed there. `utils/vkApi.ts` replaces it:
+  - Login: OAuth implicit flow, redirect to `oauth.vk.ru/authorize` with `redirect_uri` = current page (must be on the app's base domain; `https://vk4y.ru/` is accepted, other domains are rejected), `state` checked against sessionStorage
+  - VK returns with `#access_token=...`; an inline `<head>` script in `nuxt.config.ts` moves the hash to sessionStorage before any other JS runs, so Metrika (`trackHash`) never records the token. `VkAuth.vue` then stores it
+  - API calls: JSONP to `https://api.vk.ru/method/...` with the token (no CORS for us there). Error 5 (bad/expired token) logs the user out
 - API Version: 5.199
-- Auth token stored in cookie: `vk_app_{appId}`
+- Auth token stored in cookie: `vk_app_{appId}` (`access_token=...&user_id=...&expire=<unix>`; `plugins/globalToken.ts` also reads old openapi cookies, where `sid` is the token)
 - Key methods in `vkPhotoService.ts`:
   - `getUserAlbums()` - Fetch album list or specific album
   - `getUserPhotos()` - Recursive pagination for 1000+ photos

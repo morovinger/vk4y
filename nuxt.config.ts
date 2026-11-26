@@ -194,6 +194,16 @@ export default defineNuxtConfig({
           "name": "yandex-verification",
           "content": "437f6eaf73eaa859"
         }
+      ],
+      "script": [
+        {
+          // VK login returns here with the access token in the URL hash. Move it
+          // to sessionStorage and clean the address bar before any other script
+          // runs, so Metrika (trackHash) and other JS never see the token.
+          // components/VkAuth.vue picks it up via consumeVkLoginRedirect().
+          innerHTML: "(function(){var h=location.hash;if(/^#(.*&)?(access_token|error)=/.test(h)){try{sessionStorage.setItem('vk4y_oauth_result',h.slice(1))}catch(e){}history.replaceState(null,'',location.pathname+location.search)}})()",
+          tagPriority: -100,
+        }
       ]
     }
   },

@@ -1,6 +1,8 @@
 // services/vkPhotoService.ts
 import { useGlobalError } from '~/composables/useGlobalError';
 import { useI18n } from 'vue-i18n';
+import type { ComputedRef } from 'vue';
+import { VK_API_VERSION, vkApiCall, type VkApiResult } from '~/utils/vkApi';
 import type { Album, Photo, PhotoSize, PhotoLikes, PhotoComment, PhotoMetadata } from '~/types/global';
 
 // VK API response types
@@ -33,13 +35,30 @@ interface VkCommentsResponse {
 type TranslateFunction = (key: string) => string;
 
 export class VkPhotoService {
-    private readonly VERSION = '5.199';
+    private readonly VERSION = VK_API_VERSION;
     private setError: (message: string) => void;
     private t: TranslateFunction;
+    private token: ComputedRef<string>;
+    private clearSession: () => void;
 
     constructor() {
         this.setError = useGlobalError().setError;
         this.t = useI18n().t as TranslateFunction;
+        const { $token, $clearVkSession } = useNuxtApp();
+        this.token = $token;
+        this.clearSession = $clearVkSession;
+    }
+
+    /**
+     * Call a VK API method with the current user's token. An invalid or
+     * expired token (error 5) logs the user out so the login button returns.
+     */
+    private async call<T>(method: string, params: Record<string, string | number>): Promise<VkApiResult<T>> {
+        const result = await vkApiCall<T>(method, params, this.token.value);
+        if (result.error?.error_code === 5) {
+            this.clearSession();
+        }
+        return result;
     }
 
     /**
@@ -74,7 +93,7 @@ export class VkPhotoService {
                 v: this.VERSION
             };
 
-            VK.Api.call<VkAlbumsResponse>('photos.getAlbums', params, (response) => {
+            this.call<VkAlbumsResponse>('photos.getAlbums', params).then((response) => {
                 if (response.response?.items && response.response.items.length > 0) {
                     resolve(response.response.items[0]);
                 } else {
@@ -154,7 +173,7 @@ export class VkPhotoService {
                 params.album_ids = album_id;
             }
 
-            VK.Api.call<VkAlbumsResponse>('photos.getAlbums', params, (response) => {
+            this.call<VkAlbumsResponse>('photos.getAlbums', params).then((response) => {
                 if (response.response) {
                     resolve(response.response);
                 } else {
@@ -183,7 +202,7 @@ export class VkPhotoService {
           "v": "${this.VERSION}"
         });`;
 
-                VK.Api.call<VkPhotosResponse>('execute', { code, v: this.VERSION }, (response) => {
+                this.call<VkPhotosResponse>('execute', { code, v: this.VERSION }).then((response) => {
                     if (response.response) {
                         resolve(response.response.items);
                     } else {
@@ -258,7 +277,7 @@ export class VkPhotoService {
                 v: this.VERSION
             };
 
-            VK.Api.call<VkLikesResponse>('likes.getList', params, (response) => {
+            this.call<VkLikesResponse>('likes.getList', params).then((response) => {
                 if (response.response) {
                     resolve({
                         count: response.response.count,
@@ -284,7 +303,7 @@ export class VkPhotoService {
                 v: this.VERSION
             };
 
-            VK.Api.call<VkCommentsResponse>('photos.getComments', params, (response) => {
+            this.call<VkCommentsResponse>('photos.getComments', params).then((response) => {
                 if (response.response) {
                     resolve({
                         count: response.response.count,

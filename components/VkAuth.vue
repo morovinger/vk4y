@@ -1,54 +1,36 @@
-
 <script setup>
 
 import { useGlobalError } from '~/composables/useGlobalError';
 import { useI18n } from 'vue-i18n';
+import { consumeVkLoginRedirect, redirectToVkLogin } from '~/utils/vkApi';
 
 const { t } = useI18n()
-const permissions = 4 | 2
 const { setError } = useGlobalError()
 const { public: { vkAppId } } = useRuntimeConfig()
-const { $token } = useNuxtApp()
+const { $token, $setVkSession, $clearVkSession } = useNuxtApp()
 const reachGoal = useMetrikaGoal()
 
 const login = () => {
-  if (!window.VK) {
-    setError(t('error_login'));
-    return;
-  }
-
-  VK.Auth.login((response) => {
-    if (response.session) {
-      reachGoal('vk_login');
-      console.log('User successfully logged in', response);
-      location.reload();
-    } else {
-      console.log('User failed to login or denied access', response);
-      setError(t('error_login'));
-    }
-  }, permissions);
+  redirectToVkLogin(vkAppId);
 };
 
 const logout = () => {
-  if (!window.VK) {
-    setError(t('error_login'));
-    return;
-  }
-
-  VK.Auth.logout(() => {});
+  $clearVkSession();
 };
 
 onMounted(() => {
-  const script = document.createElement('script');
-  // openapi derives its login/oauth/api hosts from this script's domain. VK ID
-  // sessions (e.g. passwordless accounts) are only visible on login.vk.ru, so
-  // loading from vk.com makes getLoginStatus report "not logged in".
-  script.src = 'https://vk.ru/js/api/openapi.js';
-  script.onload = () => {
-    console.log('VK openapi is loaded');
-    VK.init({ apiId: vkAppId });
-  };
-  document.head.appendChild(script);
+  // VK returns here from the login page with the token in the URL hash
+  const result = consumeVkLoginRedirect();
+  if (!result) {
+    return;
+  }
+  if ('session' in result) {
+    $setVkSession(result.session);
+    reachGoal('vk_login');
+  } else {
+    console.log('User failed to login or denied access', result.error);
+    setError(t('error_login'));
+  }
 });
 </script>
 

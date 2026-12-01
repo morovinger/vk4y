@@ -6,8 +6,18 @@ import { useGlobalError } from '~/composables/useGlobalError'
 import type { VkPhotoService } from '~/services/vkPhotoService'
 import type { Album, Photo } from '~/types/global'
 
-// Maximum images per zip; larger albums are split into multiple parts
+// Limits per zip; larger albums are split into multiple parts.
+// The byte limit keeps each archive well under the ~2 GB that JSZip
+// fails to generate in the browser (albums of big photos hit it long
+// before 1500 images).
 const MAX_IMAGES_PER_ZIP = 1500
+const MAX_BYTES_PER_ZIP = 1024 * 1024 * 1024
+
+/** 1-based inclusive range of photos within an album */
+export interface PhotoRange {
+    from: number
+    to: number
+}
 
 function fileExtensionFromContentType(contentType: string): string {
     const subtype = contentType.split('/')[1]
@@ -28,8 +38,8 @@ function saveBlobAsFile(blob: Blob, filename: string) {
 
 /**
  * Encapsulates the album -> ZIP download pipeline: fetching photos,
- * adding them (and optional metadata) to ZIPs in batches of
- * MAX_IMAGES_PER_ZIP, and saving each ZIP to disk.
+ * adding them (and optional metadata) to ZIPs in batches capped by
+ * MAX_IMAGES_PER_ZIP and MAX_BYTES_PER_ZIP, and saving each ZIP to disk.
  */
 export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
     const { t } = useI18n()
@@ -50,7 +60,7 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
         }
     }
 
-    async function downloadAlbum(ownerId: string, album: Album, withMetadata: boolean) {
+    async function downloadAlbum(ownerId: string, album: Album, withMetadata: boolean, range?: PhotoRange) {
         message.value = t('fetching_photos_for') + ': ' + album.title
 
         let photos: Photo[]
@@ -67,20 +77,29 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
             return
         }
 
+        // Clamp the requested range to what the album actually has now
+        const first = Math.max(1, Math.min(range?.from ?? 1, photos.length))
+        const last = Math.max(first, Math.min(range?.to ?? photos.length, photos.length))
+        const isPartial = first > 1 || last < photos.length
+        const selected = photos.slice(first - 1, last)
+
         progress.value = 0
         albumName.value = album.title
         message.value = t('downloading') + ': ' + album.title
 
-        const splitIntoParts = photos.length > MAX_IMAGES_PER_ZIP
-        const zipFileName = (part: number) =>
-            splitIntoParts ? `${album.title}_part${part}.zip` : `${album.title}.zip`
+        const baseName = isPartial ? `${album.title}_${first}-${last}` : album.title
+        const zipFileName = (part: number, more: boolean) =>
+            part > 1 || more ? `${baseName}_part${part}.zip` : `${baseName}.zip`
 
         let imagesInCurrentZip = 0
-        let totalImageCounter = 0
+        let bytesInCurrentZip = 0
         let zipPart = 1
         let currentZip = new JSZip()
 
-        for (const [index, photo] of photos.entries()) {
+        for (const [i, photo] of selected.entries()) {
+            // Name files by their position in the album, so ranges downloaded
+            // separately never collide and keep the same numbering
+            const index = first - 1 + i
             try {
                 const largestImage = vkPhotoService.extractLargestImages(photo.sizes)
                 const response = await fetch(largestImage)
@@ -93,12 +112,12 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
                 const contentType = response.headers.get('Content-Type') || 'image/jpeg'
                 const fileExtension = fileExtensionFromContentType(contentType)
 
-                currentZip.file(`image_${totalImageCounter}.${fileExtension}`, blob)
+                currentZip.file(`image_${index}.${fileExtension}`, blob)
 
                 if (withMetadata) {
                     try {
                         const metadata = await vkPhotoService.getPhotoMetadata(ownerId, photo.id, photo)
-                        currentZip.file(`image_${totalImageCounter}_metadata.json`, vkPhotoService.createMetadataJson(metadata))
+                        currentZip.file(`image_${index}_metadata.json`, vkPhotoService.createMetadataJson(metadata))
                     } catch (error) {
                         console.error('Error getting metadata for photo:', photo.id, error)
                         // Continue without metadata for this photo
@@ -106,14 +125,16 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
                 }
 
                 imagesInCurrentZip++
-                totalImageCounter++
-                progress.value = ((index + 1) / photos.length) * 100
+                bytesInCurrentZip += blob.size
+                progress.value = ((i + 1) / selected.length) * 100
 
-                if (imagesInCurrentZip >= MAX_IMAGES_PER_ZIP) {
-                    await generateAndSaveZip(currentZip, zipFileName(zipPart))
+                if (imagesInCurrentZip >= MAX_IMAGES_PER_ZIP || bytesInCurrentZip >= MAX_BYTES_PER_ZIP) {
+                    const more = i < selected.length - 1
+                    await generateAndSaveZip(currentZip, zipFileName(zipPart, more))
                     currentZip = new JSZip()
                     zipPart++
                     imagesInCurrentZip = 0
+                    bytesInCurrentZip = 0
                 }
             } catch (error) {
                 console.error('Error processing photo:', error)
@@ -122,15 +143,16 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
         }
 
         if (imagesInCurrentZip > 0) {
-            await generateAndSaveZip(currentZip, zipFileName(zipPart))
+            await generateAndSaveZip(currentZip, zipFileName(zipPart, false))
         }
     }
 
     /**
      * Download each album as one or more ZIP files.
      * Returns true when the whole run finished without a fatal error.
+     * `range` applies to every album; pass it only for a single album.
      */
-    async function downloadAlbums(ownerId: string, albums: Album[], withMetadata: boolean): Promise<boolean> {
+    async function downloadAlbums(ownerId: string, albums: Album[], withMetadata: boolean, range?: PhotoRange): Promise<boolean> {
         try {
             loading.value = true
             message.value = t('preparing_download')
@@ -141,7 +163,7 @@ export function useAlbumZipDownloader(vkPhotoService: VkPhotoService) {
             }
 
             for (const album of albums) {
-                await downloadAlbum(ownerId, album, withMetadata)
+                await downloadAlbum(ownerId, album, withMetadata, range)
             }
 
             message.value = t('done')

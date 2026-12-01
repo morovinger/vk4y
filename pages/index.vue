@@ -35,11 +35,14 @@
         </v-col>
         <v-col md="4">
           <DownloadActions
+              v-model:range-from="rangeFrom"
+              v-model:range-to="rangeTo"
               :download-as="download_as"
               :loading="loading"
               :selected-items="selectedItems"
               :results="results"
               :selected-count="selectedCount"
+              :photo-count="photoCount"
               @download="createAndDownloadZips"
               @select-all="selectAllAlbums"
           />
@@ -73,6 +76,10 @@ const download_as = ref('')
 const { setError } = useGlobalError()
 const selectedItems = ref<Album[]>([])
 const owner_id = ref('')
+// Single-album mode: photo count and the 1-based inclusive range to download
+const photoCount = ref(0)
+const rangeFrom = ref(1)
+const rangeTo = ref(0)
 const reachGoal = useMetrikaGoal()
 
 // Metadata settings
@@ -117,7 +124,8 @@ useHead(() => ({
           'Download VK.com photo albums as ZIP archives',
           'Fully client-side: photos never leave the browser',
           'Downloads private albums, wall and profile photos',
-          'Large albums split into ZIPs of up to 1500 photos',
+          'Large albums split into ZIPs of up to 1500 photos or 1 GB',
+          'Download a range of photos from an album (e.g. 801-1367)',
           'Optional export of likes, comments, tags and dates',
         ],
         offers: {
@@ -155,6 +163,7 @@ function clear() {
   selectedItems.value = []
   progress.value = 0
   albumName.value = ''
+  photoCount.value = 0
 }
 
 function check() {
@@ -167,6 +176,7 @@ function check() {
 
   owner_id.value = target.ownerId;
   download_as.value = target.mode;
+  photoCount.value = 0;
   const album_id = target.mode === 'photos' ? target.albumId : undefined;
 
   //if its SAVED album we cant download it, we don't have the permissions
@@ -188,6 +198,9 @@ function check() {
               .then(photos => {
                 // Update the album size with the actual photo count
                 result.items[0].size = photos.length;
+                photoCount.value = photos.length;
+                rangeFrom.value = 1;
+                rangeTo.value = photos.length;
                 message.value = `${t('found')} ${photos.length} ${t('photos')} ${t('album')} ${result.items[0].title}`;
               })
               .catch(error => {
@@ -217,7 +230,10 @@ async function createAndDownloadZips() {
       : results.value.items || [];
 
   reachGoal('download_start')
-  const succeeded = await downloadAlbums(owner_id.value, albums, metadataEnabled.value);
+  const range = download_as.value === 'photos' && photoCount.value
+      ? { from: rangeFrom.value, to: rangeTo.value }
+      : undefined;
+  const succeeded = await downloadAlbums(owner_id.value, albums, metadataEnabled.value, range);
 
   if (succeeded) {
     reachGoal('download_done')
@@ -225,6 +241,7 @@ async function createAndDownloadZips() {
     download_as.value = '';
     results.value = {};
     selectedItems.value = [];
+    photoCount.value = 0;
   }
 }
 
